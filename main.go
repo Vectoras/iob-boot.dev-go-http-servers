@@ -23,9 +23,17 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 func (cfg *apiConfig) serveHitsMetric(res http.ResponseWriter, req *http.Request) {
-	res.Header().Add("Content-Type", "text/plain; charset=utf-8")
+	res.Header().Add("Content-Type", "text/html")
 	res.WriteHeader(200)
-	res.Write(fmt.Appendf(nil, "Hits: %d", cfg.fileserverHits.Load()))
+	res.Write(fmt.Appendf(
+		nil,`
+<html>
+  <body>
+	  <h1>Welcome, Chirpy Admin</h1>
+	  <p>Chirpy has been visited %d times!</p>
+  </body>
+</html>`,
+		cfg.fileserverHits.Load()))
 }
 
 func (cfg *apiConfig) resetHitsMetric(res http.ResponseWriter, req *http.Request) {
@@ -61,8 +69,10 @@ func main() {
 		res.Write([]byte(http.StatusText(http.StatusOK)))
 	})
 
-	mux.HandleFunc("GET /api/metrics", config.serveHitsMetric)
-	mux.HandleFunc("POST /api/reset", config.resetHitsMetric)
+	// -- admin
+
+	mux.HandleFunc("GET /admin/metrics", config.serveHitsMetric)
+	mux.HandleFunc("POST /admin/reset", config.resetHitsMetric)
 
 	// - server
 
