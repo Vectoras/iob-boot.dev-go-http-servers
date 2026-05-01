@@ -9,11 +9,17 @@ func main() {
 
 	// - routing
 
-	const filepathRoot = "./static-files"
+	const filepathRoot = "."
 
 	mux := http.NewServeMux()
 
-	mux.Handle("/", http.FileServer(http.Dir(filepathRoot)))
+	mux.Handle("/app/", http.StripPrefix("/app/", http.FileServer(http.Dir(filepathRoot))))
+
+	mux.HandleFunc("/healthz", func(res http.ResponseWriter, req *http.Request) {
+		res.Header().Add("Content-Type", "text/plain; charset=utf-8")
+		res.WriteHeader(200)
+		res.Write([]byte(http.StatusText(http.StatusOK)))
+	})
 
 	// - server
 
