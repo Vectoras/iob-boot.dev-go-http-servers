@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -74,6 +76,24 @@ func respondWithError(res http.ResponseWriter, code int, msg string, err error) 
 	respondWithJSON(res, code, errorReponse{Error: msg})
 }
 
+func removeProfane(message string) string {
+
+	profanities := []string{"kerfuffle", "sharbert", "fornax"}
+
+	sanitized := []string{}
+
+	words := strings.Split(message, " ")
+	for _, word := range words {
+		if slices.Contains(profanities, strings.ToLower(word)) {
+			word = "****"
+		}
+
+		sanitized = append(sanitized, word)
+	}
+
+	return strings.Join(sanitized, " ")
+}
+
 func main() {
 	// - config
 
@@ -115,7 +135,7 @@ func main() {
 		}
 
 		type responseSuccess struct {
-			Valid bool `json:"valid"`
+			CleanedBody string `json:"cleaned_body"`
 		}
 		type responseError struct {
 			Error string `json:"error"`
@@ -128,7 +148,7 @@ func main() {
 		}
 
 		// valid
-		respondWithJSON(res, 200, responseSuccess{true})
+		respondWithJSON(res, 200, responseSuccess{removeProfane(receivedData.Body)})
 	})
 
 	// -- admin
