@@ -9,14 +9,14 @@ func main() {
 
 	const port = "8080"
 
-	serveMux := http.NewServeMux()
+	mux := http.NewServeMux()
 
-	server := &http.Server{
-		Handler: serveMux,
+	srv := &http.Server{
+		Handler: mux,
 		Addr:    ":" + port,
 	}
 
 	log.Printf("Serving on port: %s\n", port)
-	server.ListenAndServe()
+	log.Fatal(srv.ListenAndServe())
 
 }
