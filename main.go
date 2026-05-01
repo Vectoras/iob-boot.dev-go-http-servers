@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -26,7 +27,7 @@ func (cfg *apiConfig) serveHitsMetric(res http.ResponseWriter, req *http.Request
 	res.Header().Add("Content-Type", "text/html")
 	res.WriteHeader(200)
 	res.Write(fmt.Appendf(
-		nil,`
+		nil, `
 <html>
   <body>
 	  <h1>Welcome, Chirpy Admin</h1>
@@ -45,6 +46,34 @@ func (cfg *apiConfig) resetHitsMetric(res http.ResponseWriter, req *http.Request
 	res.Write(fmt.Appendf(nil, "%d", cfg.fileserverHits.Load()))
 }
 
+// helpers
+
+func respondWithJSON(res http.ResponseWriter, code int, payload any) {
+	responseData, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("Error marshalling JSON: %s", err)
+		res.WriteHeader(500)
+		return
+	}
+
+	res.Header().Add("Content-Type", "application/json")
+	res.WriteHeader(code)
+	res.Write(responseData)
+}
+
+func respondWithError(res http.ResponseWriter, code int, msg string, err error) {
+	if err != nil {
+		log.Println(err)
+	}
+	if code > 499 {
+		log.Printf("Responding with 5xx error: %s", err)
+	}
+	type errorReponse struct {
+		Error string `json:"error"`
+	}
+	respondWithJSON(res, code, errorReponse{Error: msg})
+}
+
 func main() {
 	// - config
 
@@ -59,7 +88,9 @@ func main() {
 
 	// -- app
 
-	mux.Handle("/app/", config.middlewareMetricsInc(http.StripPrefix("/app/", http.FileServer(http.Dir(config.filepathRoot)))))
+	mux.Handle("/app/", config.middlewareMetricsInc(
+		http.StripPrefix("/app/", http.FileServer(http.Dir(config.filepathRoot))),
+	))
 
 	// -- api
 
@@ -67,6 +98,37 @@ func main() {
 		res.Header().Add("Content-Type", "text/plain; charset=utf-8")
 		res.WriteHeader(200)
 		res.Write([]byte(http.StatusText(http.StatusOK)))
+	})
+	mux.HandleFunc("POST /api/validate_chirp", func(res http.ResponseWriter, req *http.Request) {
+		type receivedVals struct {
+			Body string `json:"body"`
+		}
+
+		decoder := json.NewDecoder(req.Body)
+		receivedData := receivedVals{}
+		err := decoder.Decode(&receivedData)
+		if err != nil {
+			res.WriteHeader(500)
+			res.Header().Add("Content-Type", "text/plain; charset=utf-8")
+			res.Write([]byte("Error decoding the received data"))
+			return
+		}
+
+		type responseSuccess struct {
+			Valid bool `json:"valid"`
+		}
+		type responseError struct {
+			Error string `json:"error"`
+		}
+
+		// invalid
+		if len(receivedData.Body) > 140 {
+			respondWithJSON(res, 400, responseError{"Chirp is too long"})
+			return
+		}
+
+		// valid
+		respondWithJSON(res, 200, responseSuccess{true})
 	})
 
 	// -- admin
