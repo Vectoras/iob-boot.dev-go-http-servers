@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"http_server/internal/auth"
 	"http_server/internal/database"
 	"log"
 	"net/http"
@@ -79,29 +80,45 @@ func (cfg *apiConfig) resetHitsMetric(res http.ResponseWriter, req *http.Request
 // helpers
 
 func respondWithJSON(res http.ResponseWriter, code int, payload any) {
-	responseData, err := json.Marshal(payload)
-	if err != nil {
-		log.Printf("Error marshalling JSON: %s", err)
-		res.WriteHeader(500)
+
+	if payload == nil {
+		res.WriteHeader(code)
 		return
 	}
 
-	res.Header().Add("Content-Type", "application/json")
+	responseData, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("Error marshalling JSON: %s", err)
+		http.Error(res, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+
+	res.Header().Set("Content-Type", "application/json")
 	res.WriteHeader(code)
-	res.Write(responseData)
+
+	_, err = res.Write(responseData)
+	if err != nil {
+		log.Printf("Error when sending a json response: %v", err)
+	}
+}
+
+func respondWithText(res http.ResponseWriter, code int, payload string) {
+	res.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	res.WriteHeader(code)
+
+	_, err := res.Write([]byte(payload))
+	if err != nil {
+		log.Printf("Error when sending a text response: %v", err)
+	}
 }
 
 func respondWithError(res http.ResponseWriter, code int, msg string, err error) {
-	if err != nil {
+	if err != nil && code > 499 {
+		log.Printf("Responding with 5xx error: %s", err)
+	} else if err != nil {
 		log.Println(err)
 	}
-	if code > 499 {
-		log.Printf("Responding with 5xx error: %s", err)
-	}
-	type errorReponse struct {
-		Error string `json:"error"`
-	}
-	respondWithJSON(res, code, errorReponse{Error: msg})
+	respondWithText(res, code, msg)
 }
 
 func removeProfane(message string) string {
@@ -192,13 +209,7 @@ func main() {
 	})
 	mux.HandleFunc("GET /api/chirps/{chirpID}", func(res http.ResponseWriter, req *http.Request) {
 
-		chirpIdString := req.PathValue("chirpID")
-		if chirpIdString == "" {
-			respondWithError(res, http.StatusBadRequest, "Could not find any chirps for the provided id", nil)
-			return
-		}
-
-		chirpId, err := uuid.Parse(chirpIdString)
+		chirpId, err := uuid.Parse(req.PathValue("chirpID"))
 		if err != nil {
 			respondWithError(res, http.StatusBadRequest, "Could not parse the provided id", nil)
 			return
@@ -222,14 +233,13 @@ func main() {
 			UserID    uuid.UUID `json:"user_id"`
 		}
 
-		
-			responseData := responseChirp{
-				ID:        dbChirp.ID,
-				CreatedAt: dbChirp.CreatedAt,
-				UpdatedAt: dbChirp.UpdatedAt,
-				Body:      dbChirp.Body,
-				UserID:    dbChirp.UserID,
-			}
+		responseData := responseChirp{
+			ID:        dbChirp.ID,
+			CreatedAt: dbChirp.CreatedAt,
+			UpdatedAt: dbChirp.UpdatedAt,
+			Body:      dbChirp.Body,
+			UserID:    dbChirp.UserID,
+		}
 
 		respondWithJSON(res, 200, responseData)
 	})
@@ -243,9 +253,7 @@ func main() {
 		receivedData := receivedVals{}
 		err := decoder.Decode(&receivedData)
 		if err != nil {
-			res.WriteHeader(500)
-			res.Header().Add("Content-Type", "text/plain; charset=utf-8")
-			res.Write([]byte("Error decoding the received data"))
+			respondWithError(res, http.StatusInternalServerError, "Error decoding the received data", err)
 			return
 		}
 
@@ -256,13 +264,14 @@ func main() {
 			Body      string    `json:"body"`
 			UserID    uuid.UUID `json:"user_id"`
 		}
-		type responseError struct {
-			Error string `json:"error"`
-		}
+		// type responseError struct {
+		// 	Error string `json:"error"`
+		// }
 
 		// invalid
 		if len(receivedData.Body) > 140 {
-			respondWithJSON(res, 400, responseError{"Chirp is too long"})
+			// respondWithJSON(res, 400, responseError{"Chirp is too long"})
+			respondWithError(res, http.StatusBadRequest, "Chirp is too long", nil)
 			return
 		}
 
@@ -286,7 +295,8 @@ func main() {
 	})
 	mux.HandleFunc("POST /api/users", func(res http.ResponseWriter, req *http.Request) {
 		type reqDataStruct struct {
-			Email string `json:"email"`
+			Email    string `json:"email"`
+			Password string `json:"password"`
 		}
 		reqDecoder := json.NewDecoder(req.Body)
 		reqData := reqDataStruct{}
@@ -296,7 +306,16 @@ func main() {
 			return
 		}
 
-		dbUser, err := config.dbQueries.CreateUser(req.Context(), reqData.Email)
+		hashedPassword, err := auth.HashPassword(reqData.Password)
+		if err != nil {
+			respondWithError(res, 500, "Error when hashing the the password", err)
+			return
+		}
+
+		dbUser, err := config.dbQueries.CreateUser(req.Context(), database.CreateUserParams{
+			Email:          reqData.Email,
+			HashedPassword: hashedPassword,
+		})
 		if err != nil {
 			respondWithError(res, 500, "Error when adding the user to the db", err)
 			return
@@ -314,6 +333,50 @@ func main() {
 			CreatedAt: dbUser.CreatedAt,
 			UpdatedAt: dbUser.UpdatedAt,
 			Email:     dbUser.Email,
+		})
+	})
+	mux.HandleFunc("POST /api/login", func(res http.ResponseWriter, req *http.Request) {
+		type receivedDataStruct struct {
+			Password string `json:"password"`
+			Email    string `json:"email"`
+		}
+		type responseDataStruct struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Email     string    `json:"email"`
+		}
+
+		receivedData := receivedDataStruct{}
+		bodyDecoder := json.NewDecoder(req.Body)
+		err := bodyDecoder.Decode(&receivedData)
+		if err != nil {
+			respondWithError(res, http.StatusBadRequest, "Error decoding the received json", err)
+			return
+		}
+
+		user, err := config.dbQueries.GetUserByEmail(req.Context(), receivedData.Email)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				respondWithJSON(res, 404, nil)
+				return
+			}
+			respondWithError(res, http.StatusInternalServerError, "Error getting the user from the db", err)
+			return
+		}
+
+		success, err := auth.CheckPasswordHash(receivedData.Password, user.HashedPassword)
+
+		if success != true {
+			respondWithJSON(res, http.StatusUnauthorized, nil)
+			return
+		}
+
+		respondWithJSON(res, http.StatusOK, responseDataStruct{
+			ID:        user.ID,
+			CreatedAt: user.CreatedAt,
+			UpdatedAt: user.UpdatedAt,
+			Email:     user.Email,
 		})
 	})
 
