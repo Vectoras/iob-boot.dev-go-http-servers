@@ -160,6 +160,34 @@ func main() {
 		res.WriteHeader(200)
 		res.Write([]byte(http.StatusText(http.StatusOK)))
 	})
+	mux.HandleFunc("GET /api/chirps", func(res http.ResponseWriter, req *http.Request) {
+		dbChirps, err := config.dbQueries.GetChirps(req.Context())
+		if err != nil {
+			respondWithError(res, 500, "Error getting chirps from the db", err)
+		}
+
+		type responseChirp struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Body      string    `json:"body"`
+			UserID    uuid.UUID `json:"user_id"`
+		}
+
+		responseData := make([]responseChirp, 0)
+
+		for _, dbChirp := range dbChirps {
+			responseData = append(responseData, responseChirp{
+				ID:        dbChirp.ID,
+				CreatedAt: dbChirp.CreatedAt,
+				UpdatedAt: dbChirp.UpdatedAt,
+				Body:      dbChirp.Body,
+				UserID:    dbChirp.UserID,
+			})
+		}
+
+		respondWithJSON(res, 200, responseData)
+	})
 	mux.HandleFunc("POST /api/chirps", func(res http.ResponseWriter, req *http.Request) {
 		type receivedVals struct {
 			Body   string    `json:"body"`
@@ -237,10 +265,10 @@ func main() {
 		}
 
 		respondWithJSON(res, 201, resDataStruct{
-			ID: dbUser.ID,
+			ID:        dbUser.ID,
 			CreatedAt: dbUser.CreatedAt,
 			UpdatedAt: dbUser.UpdatedAt,
-			Email: dbUser.Email,
+			Email:     dbUser.Email,
 		})
 	})
 
