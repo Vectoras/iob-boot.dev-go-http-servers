@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"http_server/internal/database"
 	"log"
@@ -164,6 +165,7 @@ func main() {
 		dbChirps, err := config.dbQueries.GetChirps(req.Context())
 		if err != nil {
 			respondWithError(res, 500, "Error getting chirps from the db", err)
+			return
 		}
 
 		type responseChirp struct {
@@ -185,6 +187,49 @@ func main() {
 				UserID:    dbChirp.UserID,
 			})
 		}
+
+		respondWithJSON(res, 200, responseData)
+	})
+	mux.HandleFunc("GET /api/chirps/{chirpID}", func(res http.ResponseWriter, req *http.Request) {
+
+		chirpIdString := req.PathValue("chirpID")
+		if chirpIdString == "" {
+			respondWithError(res, http.StatusBadRequest, "Could not find any chirps for the provided id", nil)
+			return
+		}
+
+		chirpId, err := uuid.Parse(chirpIdString)
+		if err != nil {
+			respondWithError(res, http.StatusBadRequest, "Could not parse the provided id", nil)
+			return
+		}
+
+		dbChirp, err := config.dbQueries.GetChirp(req.Context(), chirpId)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				respondWithJSON(res, 404, nil)
+				return
+			}
+			respondWithError(res, 500, "Error getting the chirp from the db", err)
+			return
+		}
+
+		type responseChirp struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Body      string    `json:"body"`
+			UserID    uuid.UUID `json:"user_id"`
+		}
+
+		
+			responseData := responseChirp{
+				ID:        dbChirp.ID,
+				CreatedAt: dbChirp.CreatedAt,
+				UpdatedAt: dbChirp.UpdatedAt,
+				Body:      dbChirp.Body,
+				UserID:    dbChirp.UserID,
+			}
 
 		respondWithJSON(res, 200, responseData)
 	})
