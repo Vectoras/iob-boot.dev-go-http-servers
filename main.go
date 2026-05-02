@@ -19,6 +19,7 @@ import (
 type apiConfig struct {
 	port           string
 	filepathRoot   string
+	platform       string
 	fileserverHits atomic.Int32
 	dbQueries      *database.Queries
 }
@@ -47,12 +48,29 @@ func (cfg *apiConfig) serveHitsMetric(res http.ResponseWriter, req *http.Request
 }
 
 func (cfg *apiConfig) resetHitsMetric(res http.ResponseWriter, req *http.Request) {
+	// safety check
+	if cfg.platform != "dev" {
+		respondWithError(res, 403, "Only allowed for development environments", nil)
+		return
+	}
+
 	// reset
 	cfg.fileserverHits.Swap(0)
 
-	res.Header().Add("Content-Type", "text/plain; charset=utf-8")
-	res.WriteHeader(200)
-	res.Write(fmt.Appendf(nil, "%d", cfg.fileserverHits.Load()))
+	// delete all users
+	noDeleted, err := cfg.dbQueries.DeleteUsers(req.Context())
+	if err != nil {
+		respondWithError(res, 500, "Error deleting the users form the db", err)
+		return
+	}
+
+	type resDataStruct struct {
+		Hits           int32 `json:"hits"`
+		NoDeletedUsers int64 `json:"no_deleted_users"`
+	}
+	resData := resDataStruct{ cfg.fileserverHits.Load(), noDeleted }
+
+	respondWithJSON(res, 200, resData)
 }
 
 // helpers
@@ -120,6 +138,7 @@ func main() {
 		port:         "8080",
 		filepathRoot: ".",
 		dbQueries:    database.New(db),
+		platform:     os.Getenv("PLATFORM"),
 	}
 
 	// - routing
@@ -169,6 +188,26 @@ func main() {
 
 		// valid
 		respondWithJSON(res, 200, responseSuccess{removeProfane(receivedData.Body)})
+	})
+	mux.HandleFunc("POST /api/users", func(res http.ResponseWriter, req *http.Request) {
+		type reqDataStruct struct {
+			Email string `json:"email"`
+		}
+		reqDecoder := json.NewDecoder(req.Body)
+		reqData := reqDataStruct{}
+		err := reqDecoder.Decode(&reqData)
+		if err != nil {
+			respondWithError(res, 500, "Error when decoding the req json body", err)
+			return
+		}
+
+		dbUser, err := config.dbQueries.CreateUser(req.Context(), reqData.Email)
+		if err != nil {
+			respondWithError(res, 500, "Error when adding the user to the db", err)
+			return
+		}
+
+		respondWithJSON(res, 201, dbUser)
 	})
 
 	// -- admin
