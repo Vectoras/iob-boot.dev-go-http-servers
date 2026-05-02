@@ -20,10 +20,13 @@ import (
 	_ "github.com/lib/pq"
 )
 
+// apiConfig
+
 type apiConfig struct {
 	port           string
 	filepathRoot   string
 	platform       string
+	jwtSecret      string
 	fileserverHits atomic.Int32
 	dbQueries      *database.Queries
 }
@@ -159,6 +162,7 @@ func main() {
 		filepathRoot: ".",
 		dbQueries:    database.New(db),
 		platform:     os.Getenv("PLATFORM"),
+		jwtSecret:    os.Getenv("JWT_SECRET"),
 	}
 
 	// - routing
@@ -244,14 +248,30 @@ func main() {
 		respondWithJSON(res, 200, responseData)
 	})
 	mux.HandleFunc("POST /api/chirps", func(res http.ResponseWriter, req *http.Request) {
-		type receivedVals struct {
-			Body   string    `json:"body"`
-			UserID uuid.UUID `json:"user_id"`
+
+		tokenString, err := auth.GetBearerToken(req.Header)
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error getting the Bearer token", err)
+			return
+		}
+		if tokenString == "" {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		userID, err := auth.ValidateJWT(tokenString, config.jwtSecret)
+		if err != nil {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		type receivedDataStruct struct {
+			Body string `json:"body"`
 		}
 
 		decoder := json.NewDecoder(req.Body)
-		receivedData := receivedVals{}
-		err := decoder.Decode(&receivedData)
+		receivedData := receivedDataStruct{}
+		err = decoder.Decode(&receivedData)
 		if err != nil {
 			respondWithError(res, http.StatusInternalServerError, "Error decoding the received data", err)
 			return
@@ -279,7 +299,7 @@ func main() {
 		chirp, err := config.dbQueries.CreateChirp(
 			req.Context(),
 			database.CreateChirpParams{
-				UserID: receivedData.UserID,
+				UserID: userID,
 				Body:   removeProfane(receivedData.Body),
 			},
 		)
@@ -337,14 +357,16 @@ func main() {
 	})
 	mux.HandleFunc("POST /api/login", func(res http.ResponseWriter, req *http.Request) {
 		type receivedDataStruct struct {
-			Password string `json:"password"`
-			Email    string `json:"email"`
+			Password         string `json:"password"`
+			Email            string `json:"email"`
+			ExpiresInSeconds int64  `json:"expires_in_seconds"`
 		}
 		type responseDataStruct struct {
 			ID        uuid.UUID `json:"id"`
 			CreatedAt time.Time `json:"created_at"`
 			UpdatedAt time.Time `json:"updated_at"`
 			Email     string    `json:"email"`
+			Token     string    `json:"token"`
 		}
 
 		receivedData := receivedDataStruct{}
@@ -353,6 +375,11 @@ func main() {
 		if err != nil {
 			respondWithError(res, http.StatusBadRequest, "Error decoding the received json", err)
 			return
+		}
+
+		// ensure maxim 1h
+		if receivedData.ExpiresInSeconds == 0 || receivedData.ExpiresInSeconds > (60 * 60) {
+			receivedData.ExpiresInSeconds = 60 * 60
 		}
 
 		user, err := config.dbQueries.GetUserByEmail(req.Context(), receivedData.Email)
@@ -372,11 +399,23 @@ func main() {
 			return
 		}
 
+		token, err := auth.MakeJWT(
+			user.ID,
+			config.jwtSecret,
+			time.Duration(receivedData.ExpiresInSeconds)*time.Second,
+		)
+
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error generating the jwt token", err)
+			return
+		}
+
 		respondWithJSON(res, http.StatusOK, responseDataStruct{
 			ID:        user.ID,
 			CreatedAt: user.CreatedAt,
 			UpdatedAt: user.UpdatedAt,
 			Email:     user.Email,
+			Token:     token,
 		})
 	})
 
