@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	_ "github.com/lib/pq"
 )
@@ -68,7 +70,7 @@ func (cfg *apiConfig) resetHitsMetric(res http.ResponseWriter, req *http.Request
 		Hits           int32 `json:"hits"`
 		NoDeletedUsers int64 `json:"no_deleted_users"`
 	}
-	resData := resDataStruct{ cfg.fileserverHits.Load(), noDeleted }
+	resData := resDataStruct{cfg.fileserverHits.Load(), noDeleted}
 
 	respondWithJSON(res, 200, resData)
 }
@@ -158,9 +160,10 @@ func main() {
 		res.WriteHeader(200)
 		res.Write([]byte(http.StatusText(http.StatusOK)))
 	})
-	mux.HandleFunc("POST /api/validate_chirp", func(res http.ResponseWriter, req *http.Request) {
+	mux.HandleFunc("POST /api/chirps", func(res http.ResponseWriter, req *http.Request) {
 		type receivedVals struct {
-			Body string `json:"body"`
+			Body   string    `json:"body"`
+			UserID uuid.UUID `json:"user_id"`
 		}
 
 		decoder := json.NewDecoder(req.Body)
@@ -174,7 +177,11 @@ func main() {
 		}
 
 		type responseSuccess struct {
-			CleanedBody string `json:"cleaned_body"`
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Body      string    `json:"body"`
+			UserID    uuid.UUID `json:"user_id"`
 		}
 		type responseError struct {
 			Error string `json:"error"`
@@ -186,8 +193,23 @@ func main() {
 			return
 		}
 
+		// create in the db
+		chirp, err := config.dbQueries.CreateChirp(
+			req.Context(),
+			database.CreateChirpParams{
+				UserID: receivedData.UserID,
+				Body:   removeProfane(receivedData.Body),
+			},
+		)
+
 		// valid
-		respondWithJSON(res, 200, responseSuccess{removeProfane(receivedData.Body)})
+		respondWithJSON(res, 201, responseSuccess{
+			ID:        chirp.ID,
+			CreatedAt: chirp.CreatedAt,
+			UpdatedAt: chirp.UpdatedAt,
+			Body:      chirp.Body,
+			UserID:    chirp.UserID,
+		})
 	})
 	mux.HandleFunc("POST /api/users", func(res http.ResponseWriter, req *http.Request) {
 		type reqDataStruct struct {
@@ -207,7 +229,19 @@ func main() {
 			return
 		}
 
-		respondWithJSON(res, 201, dbUser)
+		type resDataStruct struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Email     string    `json:"email"`
+		}
+
+		respondWithJSON(res, 201, resDataStruct{
+			ID: dbUser.ID,
+			CreatedAt: dbUser.CreatedAt,
+			UpdatedAt: dbUser.UpdatedAt,
+			Email: dbUser.Email,
+		})
 	})
 
 	// -- admin
