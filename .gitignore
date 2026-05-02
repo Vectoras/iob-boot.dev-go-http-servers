@@ -13,3 +13,7 @@ Thumbs.db
 
 # AI
 .claude/
+
+# Secrets
+.env
+*.env

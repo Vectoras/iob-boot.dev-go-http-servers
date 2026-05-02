@@ -1,19 +1,26 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"http_server/internal/database"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/joho/godotenv"
+	_ "github.com/lib/pq"
 )
 
 type apiConfig struct {
 	port           string
 	filepathRoot   string
 	fileserverHits atomic.Int32
+	dbQueries      *database.Queries
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -95,11 +102,24 @@ func removeProfane(message string) string {
 }
 
 func main() {
+	// - env
+
+	godotenv.Load()
+
+	// - db
+
+	dbURL := os.Getenv("DB_URL")
+	db, err := sql.Open("postgres", dbURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	// - config
 
 	config := apiConfig{
 		port:         "8080",
 		filepathRoot: ".",
+		dbQueries:    database.New(db),
 	}
 
 	// - routing
