@@ -357,16 +357,16 @@ func main() {
 	})
 	mux.HandleFunc("POST /api/login", func(res http.ResponseWriter, req *http.Request) {
 		type receivedDataStruct struct {
-			Password         string `json:"password"`
-			Email            string `json:"email"`
-			ExpiresInSeconds int64  `json:"expires_in_seconds"`
+			Password string `json:"password"`
+			Email    string `json:"email"`
 		}
 		type responseDataStruct struct {
-			ID        uuid.UUID `json:"id"`
-			CreatedAt time.Time `json:"created_at"`
-			UpdatedAt time.Time `json:"updated_at"`
-			Email     string    `json:"email"`
-			Token     string    `json:"token"`
+			ID           uuid.UUID `json:"id"`
+			CreatedAt    time.Time `json:"created_at"`
+			UpdatedAt    time.Time `json:"updated_at"`
+			Email        string    `json:"email"`
+			Token        string    `json:"token"`
+			RefreshToken string    `json:"refresh_token"`
 		}
 
 		receivedData := receivedDataStruct{}
@@ -375,11 +375,6 @@ func main() {
 		if err != nil {
 			respondWithError(res, http.StatusBadRequest, "Error decoding the received json", err)
 			return
-		}
-
-		// ensure maxim 1h
-		if receivedData.ExpiresInSeconds == 0 || receivedData.ExpiresInSeconds > (60 * 60) {
-			receivedData.ExpiresInSeconds = 60 * 60
 		}
 
 		user, err := config.dbQueries.GetUserByEmail(req.Context(), receivedData.Email)
@@ -395,14 +390,14 @@ func main() {
 		success, err := auth.CheckPasswordHash(receivedData.Password, user.HashedPassword)
 
 		if success != true {
-			respondWithJSON(res, http.StatusUnauthorized, nil)
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
 			return
 		}
 
 		token, err := auth.MakeJWT(
 			user.ID,
 			config.jwtSecret,
-			time.Duration(receivedData.ExpiresInSeconds)*time.Second,
+			time.Hour,
 		)
 
 		if err != nil {
@@ -410,13 +405,98 @@ func main() {
 			return
 		}
 
-		respondWithJSON(res, http.StatusOK, responseDataStruct{
-			ID:        user.ID,
-			CreatedAt: user.CreatedAt,
-			UpdatedAt: user.UpdatedAt,
-			Email:     user.Email,
-			Token:     token,
+		refreshToken, err := auth.MakeRefreshToken()
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error generating a refresh token", err)
+			return
+		}
+
+		config.dbQueries.CreateRefreshToken(req.Context(), database.CreateRefreshTokenParams{
+			Token:  refreshToken,
+			UserID: user.ID,
 		})
+
+		respondWithJSON(res, http.StatusOK, responseDataStruct{
+			ID:           user.ID,
+			CreatedAt:    user.CreatedAt,
+			UpdatedAt:    user.UpdatedAt,
+			Email:        user.Email,
+			Token:        token,
+			RefreshToken: refreshToken,
+		})
+	})
+	mux.HandleFunc("POST /api/refresh", func(res http.ResponseWriter, req *http.Request) {		
+		type ResponseStruct struct {
+			Token string `json:"token"`
+		}
+		
+		tokenString, err := auth.GetBearerToken(req.Header)
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error getting the Bearer token", err)
+			return
+		}
+		if tokenString == "" {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		dbRefreshToken, err := config.dbQueries.GetRefreshToken(req.Context(), tokenString)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+				return
+			}
+			respondWithError(res, http.StatusInternalServerError, "Error getting the Refresh token from the database", err)
+			return
+		}
+
+		if dbRefreshToken.RevokedAt.Valid || time.Now().After(dbRefreshToken.ExpiresAt) {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		token, err := auth.MakeJWT(
+			dbRefreshToken.UserID,
+			config.jwtSecret,
+			time.Hour,
+		)
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error generating the new jwt token", err)
+			return
+		}
+
+		respondWithJSON(res, http.StatusOK, ResponseStruct{
+			Token: token,
+		})
+	})
+	mux.HandleFunc("POST /api/revoke", func(res http.ResponseWriter, req *http.Request) {
+		type ResponseStruct struct {
+			Token string `json:"token"`
+		}
+		
+		tokenString, err := auth.GetBearerToken(req.Header)
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error getting the Bearer token", err)
+			return
+		}
+		if tokenString == "" {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		_, err = config.dbQueries.GetRefreshToken(req.Context(), tokenString)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+				return
+			}
+			respondWithError(res, http.StatusInternalServerError, "Error getting the Refresh token from the database", err)
+			return
+		}
+
+		config.dbQueries.RevokeRefreshToken(req.Context(), tokenString)
+
+		respondWithJSON(res, http.StatusNoContent, nil)
 	})
 
 	// -- admin
