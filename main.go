@@ -27,6 +27,7 @@ type apiConfig struct {
 	filepathRoot   string
 	platform       string
 	jwtSecret      string
+	polkaKey       string
 	fileserverHits atomic.Int32
 	dbQueries      *database.Queries
 }
@@ -163,6 +164,7 @@ func main() {
 		dbQueries:    database.New(db),
 		platform:     os.Getenv("PLATFORM"),
 		jwtSecret:    os.Getenv("JWT_SECRET"),
+		polkaKey:     os.Getenv("POLKA_KEY"),
 	}
 
 	// - routing
@@ -269,7 +271,7 @@ func main() {
 			respondWithError(res, http.StatusBadRequest, "Could not parse the provided id", err)
 			return
 		}
-		
+
 		chirp, err := config.dbQueries.GetChirp(req.Context(), chirpID)
 		if err != nil {
 			if errors.Is(sql.ErrNoRows, err) {
@@ -286,7 +288,7 @@ func main() {
 		}
 
 		err = config.dbQueries.DeleteChirpForUser(req.Context(), database.DeleteChirpForUserParams{
-			ID: chirpID,
+			ID:     chirpID,
 			UserID: userID,
 		})
 		if err != nil {
@@ -368,10 +370,11 @@ func main() {
 			Password string `json:"password"`
 		}
 		type resDataStruct struct {
-			ID        uuid.UUID `json:"id"`
-			CreatedAt time.Time `json:"created_at"`
-			UpdatedAt time.Time `json:"updated_at"`
-			Email     string    `json:"email"`
+			ID          uuid.UUID `json:"id"`
+			CreatedAt   time.Time `json:"created_at"`
+			UpdatedAt   time.Time `json:"updated_at"`
+			Email       string    `json:"email"`
+			IsChirpyRed bool      `json:"is_chirpy_red"`
 		}
 
 		reqDecoder := json.NewDecoder(req.Body)
@@ -398,10 +401,11 @@ func main() {
 		}
 
 		respondWithJSON(res, 201, resDataStruct{
-			ID:        dbUser.ID,
-			CreatedAt: dbUser.CreatedAt,
-			UpdatedAt: dbUser.UpdatedAt,
-			Email:     dbUser.Email,
+			ID:          dbUser.ID,
+			CreatedAt:   dbUser.CreatedAt,
+			UpdatedAt:   dbUser.UpdatedAt,
+			Email:       dbUser.Email,
+			IsChirpyRed: dbUser.IsChirpyRed,
 		})
 	})
 	mux.HandleFunc("PUT /api/users", func(res http.ResponseWriter, req *http.Request) {
@@ -410,10 +414,11 @@ func main() {
 			Password string `json:"password"`
 		}
 		type resDataStruct struct {
-			ID        uuid.UUID `json:"id"`
-			CreatedAt time.Time `json:"created_at"`
-			UpdatedAt time.Time `json:"updated_at"`
-			Email     string    `json:"email"`
+			ID          uuid.UUID `json:"id"`
+			CreatedAt   time.Time `json:"created_at"`
+			UpdatedAt   time.Time `json:"updated_at"`
+			Email       string    `json:"email"`
+			IsChirpyRed bool      `json:"is_chirpy_red"`
 		}
 
 		tokenString, err := auth.GetBearerToken(req.Header)
@@ -452,10 +457,10 @@ func main() {
 			return
 		}
 
-		udpatedUser, err := config.dbQueries.UpdateUserPasswordAndEmail(req.Context(), database.UpdateUserPasswordAndEmailParams{
+		updatedUser, err := config.dbQueries.UpdateUserPasswordAndEmail(req.Context(), database.UpdateUserPasswordAndEmailParams{
 			Email:          requestData.Email,
 			HashedPassword: hashedNewPassword,
-			ID: userID,
+			ID:             userID,
 		})
 		if err != nil {
 			respondWithError(res, http.StatusInternalServerError, "Error updating the new password in the db", err)
@@ -463,10 +468,11 @@ func main() {
 		}
 
 		respondWithJSON(res, http.StatusOK, resDataStruct{
-			ID:        udpatedUser.ID,
-			CreatedAt: udpatedUser.CreatedAt,
-			UpdatedAt: udpatedUser.UpdatedAt,
-			Email:     udpatedUser.Email,
+			ID:          updatedUser.ID,
+			CreatedAt:   updatedUser.CreatedAt,
+			UpdatedAt:   updatedUser.UpdatedAt,
+			Email:       updatedUser.Email,
+			IsChirpyRed: updatedUser.IsChirpyRed,
 		})
 	})
 	mux.HandleFunc("POST /api/login", func(res http.ResponseWriter, req *http.Request) {
@@ -479,6 +485,7 @@ func main() {
 			CreatedAt    time.Time `json:"created_at"`
 			UpdatedAt    time.Time `json:"updated_at"`
 			Email        string    `json:"email"`
+			IsChirpyRed  bool      `json:"is_chirpy_red"`
 			Token        string    `json:"token"`
 			RefreshToken string    `json:"refresh_token"`
 		}
@@ -535,6 +542,7 @@ func main() {
 			CreatedAt:    user.CreatedAt,
 			UpdatedAt:    user.UpdatedAt,
 			Email:        user.Email,
+			IsChirpyRed:  user.IsChirpyRed,
 			Token:        token,
 			RefreshToken: refreshToken,
 		})
@@ -609,6 +617,48 @@ func main() {
 		}
 
 		config.dbQueries.RevokeRefreshToken(req.Context(), tokenString)
+
+		respondWithJSON(res, http.StatusNoContent, nil)
+	})
+	mux.HandleFunc("POST /api/polka/webhooks", func(res http.ResponseWriter, req *http.Request) {
+		type receivedDataStruct struct {
+			Event string `json:"event"`
+			Data  struct {
+				UserID uuid.UUID `json:"user_id"`
+			} `json:"data"`
+		}
+
+		apiKey, err := auth.GetAPIKey(req.Header)
+		if err != nil || apiKey != config.polkaKey {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		receivedData := receivedDataStruct{}
+		bodyDecoder := json.NewDecoder(req.Body)
+		err = bodyDecoder.Decode(&receivedData)
+		if err != nil {
+			respondWithError(res, http.StatusBadRequest, "Error decoding the received json", err)
+			return
+		}
+
+		if receivedData.Event != "user.upgraded" {
+			respondWithJSON(res, http.StatusNoContent, nil)
+		}
+
+		user, err := config.dbQueries.UpgradeUserToRed(req.Context(), receivedData.Data.UserID)
+		if err != nil {
+			if errors.Is(sql.ErrNoRows, err) {
+				respondWithError(res, http.StatusNotFound, http.StatusText(http.StatusNotFound), err)
+			}
+			respondWithError(res, http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError), err)
+			return
+		}
+
+		if user.IsChirpyRed == false {
+			respondWithError(res, http.StatusInternalServerError, "Failed to upgrade the user to red", err)
+			return
+		}
 
 		respondWithJSON(res, http.StatusNoContent, nil)
 	})

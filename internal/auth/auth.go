@@ -82,3 +82,14 @@ func MakeRefreshToken() (string, error) {
 	}
 	return hex.EncodeToString(token), nil
 }
+
+// --- webhook
+
+func GetAPIKey(headers http.Header) (string, error) {
+	authorization := headers.Get("Authorization")
+	if authorization == "" {
+		return "", errors.New("Missing 'Authorization' header")
+	}
+
+	return strings.TrimPrefix(authorization, "ApiKey "), nil
+}
