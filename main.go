@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -187,6 +188,7 @@ func main() {
 	mux.HandleFunc("GET /api/chirps", func(res http.ResponseWriter, req *http.Request) {
 
 		authorId, err := uuid.Parse(req.URL.Query().Get("author_id"))
+		sortParam := req.URL.Query().Get("sort")
 
 		dbChirps := make([]database.Chirp, 0)
 		if err == nil && authorId != uuid.Nil {
@@ -203,6 +205,11 @@ func main() {
 			}
 		}
 
+		if sortParam == "desc" {
+			sort.Slice(dbChirps, func(i, j int) bool {
+				return dbChirps[i].CreatedAt.After(dbChirps[j].CreatedAt)
+			})
+		}
 
 		type responseChirp struct {
 			ID        uuid.UUID `json:"id"`
