@@ -247,6 +247,55 @@ func main() {
 
 		respondWithJSON(res, 200, responseData)
 	})
+	mux.HandleFunc("DELETE /api/chirps/{chirpID}", func(res http.ResponseWriter, req *http.Request) {
+		tokenString, err := auth.GetBearerToken(req.Header)
+		if err != nil {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+		if tokenString == "" {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		userID, err := auth.ValidateJWT(tokenString, config.jwtSecret)
+		if err != nil {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		chirpID, err := uuid.Parse(req.PathValue("chirpID"))
+		if err != nil {
+			respondWithError(res, http.StatusBadRequest, "Could not parse the provided id", err)
+			return
+		}
+		
+		chirp, err := config.dbQueries.GetChirp(req.Context(), chirpID)
+		if err != nil {
+			if errors.Is(sql.ErrNoRows, err) {
+				respondWithError(res, http.StatusNotFound, http.StatusText(http.StatusNotFound), nil)
+				return
+			}
+			respondWithError(res, http.StatusInternalServerError, "Error getting the chirpf from the db", err)
+			return
+		}
+
+		if chirp.UserID != userID {
+			respondWithError(res, http.StatusForbidden, http.StatusText(http.StatusForbidden), nil)
+			return
+		}
+
+		err = config.dbQueries.DeleteChirpForUser(req.Context(), database.DeleteChirpForUserParams{
+			ID: chirpID,
+			UserID: userID,
+		})
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error deleting the chirpf from the db", err)
+			return
+		}
+
+		respondWithJSON(res, http.StatusNoContent, nil)
+	})
 	mux.HandleFunc("POST /api/chirps", func(res http.ResponseWriter, req *http.Request) {
 
 		tokenString, err := auth.GetBearerToken(req.Header)
