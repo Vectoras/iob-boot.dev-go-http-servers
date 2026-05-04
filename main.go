@@ -318,6 +318,13 @@ func main() {
 			Email    string `json:"email"`
 			Password string `json:"password"`
 		}
+		type resDataStruct struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Email     string    `json:"email"`
+		}
+
 		reqDecoder := json.NewDecoder(req.Body)
 		reqData := reqDataStruct{}
 		err := reqDecoder.Decode(&reqData)
@@ -341,6 +348,18 @@ func main() {
 			return
 		}
 
+		respondWithJSON(res, 201, resDataStruct{
+			ID:        dbUser.ID,
+			CreatedAt: dbUser.CreatedAt,
+			UpdatedAt: dbUser.UpdatedAt,
+			Email:     dbUser.Email,
+		})
+	})
+	mux.HandleFunc("PUT /api/users", func(res http.ResponseWriter, req *http.Request) {
+		type reqDataStruct struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+		}
 		type resDataStruct struct {
 			ID        uuid.UUID `json:"id"`
 			CreatedAt time.Time `json:"created_at"`
@@ -348,11 +367,57 @@ func main() {
 			Email     string    `json:"email"`
 		}
 
-		respondWithJSON(res, 201, resDataStruct{
-			ID:        dbUser.ID,
-			CreatedAt: dbUser.CreatedAt,
-			UpdatedAt: dbUser.UpdatedAt,
-			Email:     dbUser.Email,
+		tokenString, err := auth.GetBearerToken(req.Header)
+		if err != nil {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+		if tokenString == "" {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		userID, err := auth.ValidateJWT(tokenString, config.jwtSecret)
+		if err != nil {
+			respondWithError(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized), nil)
+			return
+		}
+
+		requestData := reqDataStruct{}
+		bodyDecoder := json.NewDecoder(req.Body)
+		bodyDecoder.Decode(&requestData)
+
+		_, err = config.dbQueries.GetUserById(req.Context(), userID)
+		if err != nil {
+			if errors.Is(sql.ErrNoRows, err) {
+				respondWithJSON(res, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
+				return
+			}
+			respondWithError(res, http.StatusInternalServerError, "Error getting the user from the db", err)
+			return
+		}
+
+		hashedNewPassword, err := auth.HashPassword(requestData.Password)
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error hashing the new password", err)
+			return
+		}
+
+		udpatedUser, err := config.dbQueries.UpdateUserPasswordAndEmail(req.Context(), database.UpdateUserPasswordAndEmailParams{
+			Email:          requestData.Email,
+			HashedPassword: hashedNewPassword,
+			ID: userID,
+		})
+		if err != nil {
+			respondWithError(res, http.StatusInternalServerError, "Error updating the new password in the db", err)
+			return
+		}
+
+		respondWithJSON(res, http.StatusOK, resDataStruct{
+			ID:        udpatedUser.ID,
+			CreatedAt: udpatedUser.CreatedAt,
+			UpdatedAt: udpatedUser.UpdatedAt,
+			Email:     udpatedUser.Email,
 		})
 	})
 	mux.HandleFunc("POST /api/login", func(res http.ResponseWriter, req *http.Request) {
@@ -425,11 +490,11 @@ func main() {
 			RefreshToken: refreshToken,
 		})
 	})
-	mux.HandleFunc("POST /api/refresh", func(res http.ResponseWriter, req *http.Request) {		
+	mux.HandleFunc("POST /api/refresh", func(res http.ResponseWriter, req *http.Request) {
 		type ResponseStruct struct {
 			Token string `json:"token"`
 		}
-		
+
 		tokenString, err := auth.GetBearerToken(req.Header)
 		if err != nil {
 			respondWithError(res, http.StatusInternalServerError, "Error getting the Bearer token", err)
@@ -473,7 +538,7 @@ func main() {
 		type ResponseStruct struct {
 			Token string `json:"token"`
 		}
-		
+
 		tokenString, err := auth.GetBearerToken(req.Header)
 		if err != nil {
 			respondWithError(res, http.StatusInternalServerError, "Error getting the Bearer token", err)
