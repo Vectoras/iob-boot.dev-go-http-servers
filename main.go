@@ -185,11 +185,24 @@ func main() {
 		res.Write([]byte(http.StatusText(http.StatusOK)))
 	})
 	mux.HandleFunc("GET /api/chirps", func(res http.ResponseWriter, req *http.Request) {
-		dbChirps, err := config.dbQueries.GetChirps(req.Context())
-		if err != nil {
-			respondWithError(res, 500, "Error getting chirps from the db", err)
-			return
+
+		authorId, err := uuid.Parse(req.URL.Query().Get("author_id"))
+
+		dbChirps := make([]database.Chirp, 0)
+		if err == nil && authorId != uuid.Nil {
+			dbChirps, err = config.dbQueries.GetChirpsForUser(req.Context(), authorId)
+			if err != nil {
+				respondWithError(res, 500, "Error getting chirps from the db", err)
+				return
+			}
+		} else {
+			dbChirps, err = config.dbQueries.GetChirps(req.Context())
+			if err != nil {
+				respondWithError(res, 500, "Error getting chirps from the db", err)
+				return
+			}
 		}
+
 
 		type responseChirp struct {
 			ID        uuid.UUID `json:"id"`
